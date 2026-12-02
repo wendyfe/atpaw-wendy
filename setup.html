@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Telegram 源设置</title>
+<style>
+:root {
+  color-scheme: light dark;
+  font: 16px -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --background: #f2f3f9;
+  --surface: #fff;
+  --field: #f5f6fa;
+  --ink: #181a22;
+  --muted: #626675;
+  --line: #e0e2eb;
+  --accent: #344d9c;
+  --tint: #e8edff;
+  --danger: #a53045;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #15161d;
+    --surface: #20222c;
+    --field: #292c38;
+    --ink: #f2f3f8;
+    --muted: #b0b4c5;
+    --line: #383c4a;
+    --accent: #bdccff;
+    --tint: #2b375a;
+    --danger: #ff9aab;
+  }
+}
+* { box-sizing: border-box; }
+body { max-width: 36rem; margin: 0 auto; padding: 1.75rem 1rem 2rem; background: var(--background); color: var(--ink); }
+header { padding: .25rem .25rem .8rem; text-align: center; }
+h1 { margin: 0 0 .45rem; font-size: 1.25rem; font-weight: 700; }
+h2 { margin: 0; font-size: 1.15rem; }
+h3 { margin: 0; font-size: 1rem; }
+p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+small { color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+#status { color: var(--muted); font-size: .875rem; }
+section, form, label { display: grid; gap: .65rem; }
+section { gap: .9rem; margin: .75rem 0; padding: 1rem; background: var(--surface); border-radius: 1.25rem; }
+form { gap: .85rem; }
+label { gap: .35rem; font-weight: 600; }
+input, button { font: inherit; min-height: 44px; border-radius: .8rem; }
+input { width: 100%; min-width: 0; padding: .65rem .75rem; border: 1px solid var(--line); background: var(--field); color: var(--ink); font-weight: 400; }
+button { width: max-content; max-width: 100%; padding: .55rem .9rem; border: 0; background: var(--tint); color: var(--accent); font-weight: 600; cursor: pointer; }
+button.primary { width: 100%; background: var(--accent); color: var(--surface); }
+button.danger { background: transparent; color: var(--danger); padding-inline: 0; }
+button:disabled { opacity: .55; cursor: wait; }
+:is(input, button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.phone { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: .65rem; }
+details summary { cursor: pointer; padding-block: .65rem; color: var(--accent); }
+details > button { margin-top: .35rem; }
+#saved-channel { font-size: .875rem; color: var(--muted); }
+#channels { margin: 0; padding: 0; list-style: none; }
+#channels li + li { border-top: 1px solid var(--line); }
+.channel-row { display: flex; align-items: center; gap: .7rem; min-width: 0; color: var(--ink); list-style: none; }
+.channel-row::-webkit-details-marker { display: none; }
+.channel-row::after { content: ''; width: .45rem; height: .45rem; border: solid var(--muted); border-width: 0 2px 2px 0; margin: 0 .25rem 0 auto; transform: rotate(-45deg); flex: none; }
+details[open] > .channel-row::after { transform: rotate(45deg); }
+.channel-icon { display: grid; place-items: center; width: 2.65rem; height: 2.65rem; flex: none; border-radius: .85rem; background: var(--tint); color: var(--accent); font-weight: 700; }
+.channel-info { display: grid; min-width: 0; gap: .15rem; overflow-wrap: anywhere; }
+#channels .rename { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.channel-actions { padding: .25rem 0 .65rem; }
+[hidden], #channels:empty { display: none !important; }
+
+:root {
+  --background: #f0f1f7;
+  --glass: linear-gradient(155deg, rgba(255,255,255,.88), rgba(246,248,255,.68) 48%, rgba(255,255,255,.75));
+  --rim: rgba(83,90,112,.28);
+  --sheen: rgba(255,255,255,.94);
+}
+body { padding: 1.6rem 1rem 2rem; }
+header { padding: .4rem 0 1.15rem; }
+h1 { font-size: 1.2rem; }
+#status { font-size: .8rem; }
+section { background: transparent; padding: 0; margin: 1.25rem 0; gap: .7rem; }
+section h2 { font-size: 1.45rem; letter-spacing: -.025em; }
+#channels { display:grid; gap:.65rem; }
+#channels li, .add-card, .account-card {
+  background: var(--glass);
+  border: 1px solid var(--rim);
+  border-radius: 1.35rem;
+  box-shadow: inset 0 1px 2px var(--sheen), 0 7px 17px rgba(46,51,75,.045);
+}
+#channels li + li { border-top-color: var(--rim); }
+.channel-row { padding: .82rem .9rem; min-height: 4.5rem; }
+.channel-icon {
+  background: linear-gradient(145deg,#9e9ff8,#6059c9);
+  color: white;
+  box-shadow: inset 0 1px 2px #d1d2ff, 0 4px 9px #6d68d333;
+}
+.channel-info strong { font-size: 1.05rem; }
+.channel-info small { font-size: .82rem; }
+.channel-actions { padding: .15rem .9rem .7rem; }
+#channel-form { padding: .15rem .9rem .9rem; }
+#channel-form label { font-size:.875rem; }
+#channel-form button.primary { width:auto; color:var(--ink); background:var(--glass); border:1px solid var(--rim); border-radius:999px; padding-inline:1.05rem; }
+@media (prefers-color-scheme: dark) {
+  :root { --background:#171922; --glass:linear-gradient(150deg,#303341,#252833); --rim:#414557; --sheen:#424655; }
+}
+.account-card { display:block; padding:0; }
+
+.action-row {
+  display:flex; align-items:center; gap:.65rem; width:100%; margin-top:.65rem;
+  min-height:46px; padding:.6rem .1rem; border-radius:0;
+  border-top:1px solid var(--line); color:var(--danger);
+  background:transparent; text-align:left; font-weight:500;
+}
+.action-row .action-icon { width:1.15rem; text-align:center; font-size:1.1rem; }
+.action-row:active { background:var(--field); }
+.account-card .action-row { margin-top:0; }
+#channels .rename button { border-radius:999px; }
+
+.channel-icon { background:linear-gradient(145deg,var(--icon-light,#9e9ff8),var(--icon-dark,#6059c9)); box-shadow:inset 0 1px 2px #ffffff70,0 4px 9px #252a441c; }
+.channel-icon[data-tone="green"] { --icon-light:#8dd4bb; --icon-dark:#398776; }
+.channel-icon[data-tone="plum"] { --icon-light:#c8a8e4; --icon-dark:#8660b1; }
+.channel-icon[data-tone="gold"] { --icon-light:#edc181; --icon-dark:#ac7137; }
+.add-card .channel-icon { --icon-light:#f6f7fd; --icon-dark:#d6dae8; color:#51576d; }
+.account-card .channel-icon { --icon-light:#81c7fa; --icon-dark:#337cbe; }
+</style>
+<header>
+  <h1>Telegram 源设置</h1>
+  <p id="status" role="status">正在读取设置…</p>
+</header>
+<section id="login" hidden>
+  <h2>Telegram 登录</h2>
+  <form id="setup" hidden>
+    <label for="phone">手机号（国家区号和号码）</label>
+    <div class="phone"><b aria-hidden="true">+</b><input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="8613800138000" required></div>
+    <label>API ID <input name="id" inputmode="numeric" required></label>
+    <label>API Hash <input name="hash" type="password" autocomplete="off" required></label>
+    <small>在 my.telegram.org 申请 API 凭据。凭据和会话保存在本机的源目录。使用第三方客户端登录可能触发 Telegram 账号限制。</small>
+    <button class="primary">发送验证码</button>
+  </form>
+  <form id="verify" hidden>
+    <label for="answer" id="prompt">Telegram 验证码</label>
+    <input id="answer" name="value" required>
+    <button id="verify-button" class="primary">验证并登录</button>
+  </form>
+  <button id="cancel" hidden>取消登录</button>
+  <button id="restart" hidden>返回登录</button>
+</section>
+<section id="channel" hidden>
+  <h2>频道</h2>
+  <p id="saved-channel"></p>
+  <ul id="channels"></ul>
+  <details class="add-card">
+    <summary class="channel-row">
+      <span class="channel-icon" aria-hidden="true">+</span>
+      <span class="channel-info"><strong>添加频道</strong></span>
+    </summary>
+    <form id="channel-form">
+    <label>公开频道链接<input name="url" type="url" autocapitalize="none" placeholder="https://t.me/example_channel" required></label>
+    <label>频道短名（选填）<input name="alias" maxlength="12" placeholder="例如 国漫"></label>
+    <button class="primary">添加频道</button>
+    </form>
+  </details>
+</section>
+<section id="account" hidden>
+  <h2>Telegram 账号</h2>
+  <details class="account-card">
+    <summary class="channel-row">
+      <span class="channel-icon" aria-hidden="true">T</span>
+      <span class="channel-info"><strong id="identity"></strong><small>API 凭据已保存在本机</small></span>
+    </summary>
+    <div class="channel-actions"><button id="logout" class="action-row"><span class="action-icon" aria-hidden="true">↪</span>退出登录</button></div>
+  </details>
+</section>
+<script>
+const select = selector => document.querySelector(selector);
+const status = select('#status');
+const setup = select('#setup');
+const verify = select('#verify');
+const input = verify.elements.value;
+const channelForm = select('#channel-form');
+const waiting = ['connecting', 'code', 'password'];
+let stage, displayedChannels, actionMessage;
+let revision = 0;
+let submitting = false;
+async function call(action, payload = {}) {
+  const response = await fetch(location.pathname + '/' + action, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload)
+  });
+  if (response.status === 404) throw new Error('配置页已失效。请从映匣重新打开配置中心，先查看登录状态。');
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message);
+  return result;
+}
+function render(result) {
+  const next = result.stage === 'idle' && [...waiting, 'interrupted'].includes(stage) ? 'interrupted' : result.stage;
+  if (stage !== next) {
+    stage = next;
+    actionMessage = undefined;
+    input.value = '';
+  }
+  const ready = stage === 'ready';
+  const password = stage === 'password';
+  select('#login').hidden = ready;
+  setup.hidden = !['idle', 'failed'].includes(stage);
+  verify.hidden = !['code', 'password'].includes(stage);
+  select('#cancel').hidden = !result.canCancel || stage === 'interrupted';
+  select('#restart').hidden = stage !== 'interrupted';
+  select('#channel').hidden = select('#account').hidden = !ready;
+  select('#identity').textContent = [result.account?.name, result.account?.handle].filter(Boolean).join(' · ') || '已登录';
+  const channels = result.channels || [];
+  const channelKey = JSON.stringify([channels, result.aliases, result.titles]);
+  if (displayedChannels !== channelKey) {
+    displayedChannels = channelKey;
+    select('#channels').replaceChildren(...channels.map(name => {
+      const row = document.createElement('li');
+      const url = 'https://t.me/' + name;
+      const label = document.createElement('strong');
+      const title = typeof result.titles?.[name] === 'string' ? result.titles[name] : '';
+      const shortName = typeof result.aliases?.[name] === 'string' ? result.aliases[name] : '';
+      label.textContent = shortName || title || '@' + name;
+      const link = document.createElement('small');
+      link.textContent = shortName && title && shortName !== title ? title + ' · ' + url : url;
+      const heading = document.createElement('summary');
+      heading.className = 'channel-row';
+      const icon = document.createElement('span');
+      icon.className = 'channel-icon';
+      const tone = Array.from(name).reduce((value, character) => (value * 31 + character.codePointAt(0)) >>> 0, 0) % 4;
+      icon.dataset.tone = ['indigo', 'green', 'plum', 'gold'][tone];
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = Array.from(shortName || title || name)[0]?.toUpperCase() || 'T';
+      const info = document.createElement('div');
+      info.className = 'channel-info';
+      info.append(label, link);
+      heading.append(icon, info);
+      const rename = document.createElement('form');
+      rename.className = 'rename';
+      const alias = document.createElement('input');
+      alias.value = shortName;
+      alias.placeholder = '频道短名';
+      alias.maxLength = 12;
+      alias.setAttribute('aria-label', '@' + name + ' 的短名');
+      const save = document.createElement('button');
+      save.textContent = '保存';
+      rename.append(alias, save);
+      rename.onsubmit = event => {
+        event.preventDefault();
+        void act('rename-channel', {url, alias: alias.value});
+      };
+      const remove = document.createElement('button');
+      remove.className = 'action-row';
+      const removeIcon = document.createElement('span');
+      removeIcon.className = 'action-icon';
+      removeIcon.setAttribute('aria-hidden', 'true');
+      removeIcon.textContent = '⊖';
+      remove.append(removeIcon, '移除频道');
+      remove.setAttribute('aria-label', '移除 @' + name);
+      remove.onclick = () => {
+        if (confirm('移除频道 @' + name + '？')) void act('remove-channel', {url});
+      };
+      const manage = document.createElement('details');
+      const actions = document.createElement('div');
+      actions.className = 'channel-actions';
+      actions.append(rename, remove);
+      manage.append(heading, actions);
+      row.append(manage);
+      return row;
+    }));
+  }
+  select('#saved-channel').textContent = channels.length ? '在订阅站点列表选择频道。修改后请刷新订阅。' : '尚未添加频道';
+  select('#prompt').textContent = password ? 'Telegram 两步验证密码' :
+    ['Telegram 验证码', result.phone].filter(Boolean).join(' · ');
+  select('#verify-button').textContent = password ? '确认密码' : '验证并登录';
+  input.type = password ? 'password' : 'text';
+  input.inputMode = password ? 'text' : 'numeric';
+  input.autocomplete = password ? 'off' : 'one-time-code';
+  status.textContent = actionMessage || result.message || {
+    idle: '未登录',
+    connecting: '正在联系 Telegram，请稍候…',
+    code: '等待验证码',
+    password: '等待两步验证',
+    ready: result.channel ? '已登录' : '已登录 · 请添加频道',
+    interrupted: '本次验证已中断，请返回登录。',
+  }[stage] || '请重试。';
+}
+async function act(action, payload) {
+  if (submitting) return;
+  submitting = true;
+  revision += 1;
+  actionMessage = undefined;
+  const buttons = document.querySelectorAll('button');
+  buttons.forEach(button => button.disabled = true);
+  status.textContent = action === 'channel' ? '正在检查频道…' : '正在处理…';
+  try {
+    const result = await call(action, payload);
+    if (action === 'start') setup.elements.hash.value = '';
+    if (action === 'answer') input.value = '';
+    if (action === 'cancel' || action === 'logout' || action === 'reset') stage = undefined;
+    if (action === 'channel') {
+      channelForm.reset();
+      actionMessage = '频道已添加，请刷新订阅站点列表。';
+    }
+    if (action === 'remove-channel') actionMessage = '频道已移除，请刷新订阅站点列表。';
+    if (action === 'rename-channel') actionMessage = '短名已保存，请刷新订阅站点列表。';
+    render(result);
+  } catch (error) {
+    actionMessage = error.message;
+    status.textContent = actionMessage;
+  } finally {
+    submitting = false;
+    buttons.forEach(button => button.disabled = false);
+  }
+}
+setup.onsubmit = event => {
+  event.preventDefault();
+  void act('start', Object.fromEntries(new FormData(setup)));
+};
+setup.elements.phone.oninput = () => {
+  const field = setup.elements.phone;
+  field.value = field.value.normalize('NFKC').replace(/[^0-9]/g, '');
+};
+verify.onsubmit = event => {
+  event.preventDefault();
+  void act('answer', {value: input.value});
+};
+channelForm.onsubmit = event => {
+  event.preventDefault();
+  void act('channel', Object.fromEntries(new FormData(channelForm)));
+};
+select('#cancel').onclick = () => void act('cancel');
+select('#restart').onclick = () => void act('reset');
+select('#logout').onclick = () => {
+  if (confirm('退出此源的 Telegram 登录，并清除本机 API 凭据及频道？')) void act('logout');
+};
+async function poll() {
+  const requestRevision = revision;
+  try {
+    if (submitting) return;
+    const result = await call('status');
+    if (requestRevision === revision && !submitting) render(result);
+  } catch {
+    if (requestRevision === revision && !submitting && !actionMessage) {
+      status.textContent = '配置页连接已断开。请从映匣重新打开配置中心，先查看登录状态。';
+    }
+  } finally { setTimeout(poll, 1200); }
+}
+void poll();
+</script>
+</html>
