@@ -41160,6 +41160,25 @@ var setupPage = require_setup();
 var spider = "/spider/telegram/3";
 var setupVideo = { vod_id: "setup", vod_name: "Telegram \u6E90\u8BBE\u7F6E" };
 var videoPageSize = 24;
+var paginationBatchLimit = 4;
+var metadataTTL = 3e4;
+var posterConcurrency = 4;
+function cachedLookup(cache, key, ttl, limit, load) {
+  const existing = cache.get(key);
+  if (existing && existing.expires > Date.now()) return existing.pending;
+  cache.delete(key);
+  const entry = { expires: Infinity, pending: void 0 };
+  entry.pending = Promise.resolve().then(load).then((value) => {
+    entry.expires = Date.now() + ttl;
+    return value;
+  }).catch((error) => {
+    if (cache.get(key) === entry) cache.delete(key);
+    throw error;
+  });
+  cache.set(key, entry);
+  if (cache.size > limit) cache.delete(cache.keys().next().value);
+  return entry.pending;
+}
 var searchBatchLimit = 5;
 var tagSearchBatchLimit = 3;
 function problem(status, message) {
@@ -41293,6 +41312,24 @@ async function start() {
   let server;
   const thumbnails = /* @__PURE__ */ new Map();
   const channelPages = /* @__PURE__ */ new Map();
+  const entities = /* @__PURE__ */ new Map();
+  const messages = /* @__PURE__ */ new Map();
+  const posterQueue = [];
+  let activePosters = 0;
+  async function loadPoster(load) {
+    if (activePosters >= posterConcurrency) {
+      await new Promise((resolve) => posterQueue.push(resolve));
+    } else {
+      activePosters++;
+    }
+    try {
+      return await load();
+    } finally {
+      const resume = posterQueue.shift();
+      if (resume) resume();
+      else activePosters--;
+    }
+  }
   const refreshing = /* @__PURE__ */ new Map();
   let cacheGeneration = 0;
   let lastTrim = 0;
@@ -41336,7 +41373,7 @@ async function start() {
   async function channelEntity(account, name) {
     if (!savedChannels(account.config).includes(name)) return;
     if (name === account.config.channel && account.channel) return account.channel;
-    return publicChannel(account.client, name);
+    return cachedLookup(entities, name, 6e4, 20, () => publicChannel(account.client, name));
   }
   async function saveConfig(config, destination = file) {
     const temp = `${destination}.${randomBytes(12).toString("hex")}`;
@@ -41532,6 +41569,7 @@ async function start() {
       if (!savedChannels(current.config).includes(name)) throw problem(400, "\u9891\u9053\u672A\u6DFB\u52A0\u3002");
       const snapshot = await refreshFirstPage(name);
       if (!snapshot.cached) throw problem(503, "\u5DF2\u8FDE\u63A5 Telegram\uFF0C\u4F46\u4FDD\u5B58\u5217\u8868\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+      channelPages.delete(name);
       return { ...state(), checkedAt: snapshot.updated };
     }
     if (action === "reset" && !login && ["idle", "interrupted"].includes(stage)) {
@@ -41604,6 +41642,8 @@ async function start() {
         Object.assign(current, { config: saved, channel: entity });
         if (action === "remove-channel") {
           cacheGeneration++;
+          entities.clear();
+          messages.clear();
           thumbnails.clear();
           channelPages.delete(username);
           await fs.rm(path.join(cacheDir, `page-${username}.json`), { force: true }).catch(() => {
@@ -41630,6 +41670,8 @@ async function start() {
       apiCredentials = void 0;
       current = void 0;
       cacheGeneration++;
+      entities.clear();
+      messages.clear();
       thumbnails.clear();
       channelPages.clear();
       await fs.rm(cacheDir, { recursive: true, force: true }).catch(() => {
@@ -41643,17 +41685,23 @@ async function start() {
     }
     return state();
   }
-  async function readMessage(id) {
+  async function readMessage(id, refresh = false) {
     if (!current) return;
     const account = current;
     const { client, config } = account;
     const match = /^(?:([a-z][a-z0-9_]*)~)?([1-9]\d{0,9})$/i.exec(id);
     if (!match || Number(match[2]) > 2147483647) return;
-    const channel = await channelEntity(account, match[1] ?? config.legacyChannel ?? config.channel);
-    if (!channel) return;
-    const [result] = await client.getMessages(channel, { ids: [Number(match[2])] });
-    const video = videoOf(result);
-    return video ? { client, message: result, ...video } : void 0;
+    const name = match[1] ?? config.legacyChannel ?? config.channel;
+    if (!savedChannels(config).includes(name)) return;
+    const key = `${name}~${match[2]}`;
+    if (refresh) messages.delete(key);
+    return cachedLookup(messages, key, metadataTTL, 128, async () => {
+      const channel = await channelEntity(account, name);
+      if (!channel) return;
+      const [result] = await client.getMessages(channel, { ids: [Number(match[2])] });
+      const video = videoOf(result);
+      return video ? { client, message: result, ...video } : void 0;
+    });
   }
   async function channelVideos(account, name, { query = "", offsetId = 0, paginate = false, tag = "", excluding } = {}) {
     const channel = await channelEntity(account, name);
@@ -41677,9 +41725,10 @@ async function start() {
         items.push({ date: Number(message2.date) || 0, video: describe({ ...video, message: message2 }, id) });
         if (!paginate && items.length === videoPageSize) break;
       }
-      if (before === start2 || !paginate && items.length >= videoPageSize) break;
-    } while (paginate || query && batches < searchBatchLimit || tag && batches < tagSearchBatchLimit);
-    return { title: channel.title, items };
+      if (before === start2) return { title: channel.title, items };
+      if (!paginate && items.length >= videoPageSize) break;
+    } while (paginate && batches < paginationBatchLimit || query && batches < searchBatchLimit || tag && batches < tagSearchBatchLimit);
+    return { title: channel.title, items, nextOffset: paginate ? before : void 0 };
   }
   async function channelPage(account, name, page) {
     if (!savedChannels(account.config).includes(name)) return { list: [], pagecount: 1 };
@@ -41688,9 +41737,11 @@ async function start() {
       pages = /* @__PURE__ */ new Map();
       channelPages.set(name, pages);
     }
+    let missing = 0;
     for (let number = 1; number <= page; number++) {
       let entry = pages.get(number);
       if (!entry) {
+        if (++missing > 2) return { list: [], pagecount: number };
         const offsetId = number === 1 ? 0 : pages.get(number - 1)?.nextOffset;
         if (offsetId === void 0) return { list: [], pagecount: number - 1 };
         entry = {};
@@ -41754,7 +41805,10 @@ async function start() {
       if (poster2) video.vod_pic = `${origin()}/poster/${token}/${video.vod_id}.jpg`;
       return video;
     });
-    channelPages.set(name, /* @__PURE__ */ new Map([[1, { list, nextOffset: snapshot.nextOffset }]]));
+    const first = channelPages.get(name)?.get(1);
+    if (first?.updated !== snapshot.updated || first?.nextOffset !== snapshot.nextOffset) {
+      channelPages.set(name, /* @__PURE__ */ new Map([[1, { list, nextOffset: snapshot.nextOffset, updated: snapshot.updated }]]));
+    }
     return { list, pagecount: snapshot.nextOffset === void 0 ? 1 : 2 };
   }
   async function catalog(action, body, siteChannel) {
@@ -41838,8 +41892,11 @@ async function start() {
         const filename = `poster-${id}`;
         const cached = await fs.readFile(path.join(cacheDir, filename)).catch(() => void 0);
         if (cached?.length) return cached;
-        await beginRestore();
-        const image2 = await readThumbnail(id);
+        const image2 = await loadPoster(async () => {
+          if (generation !== cacheGeneration) throw problem(404, "\u6CA1\u6709\u89C6\u9891\u7F29\u7565\u56FE\u3002");
+          await beginRestore();
+          return readThumbnail(id);
+        });
         if (Buffer.isBuffer(image2) && image2.length && image2.length <= 256 * 1024) {
           await writeCache(filename, image2, generation);
           if (Date.now() - lastTrim > 6e4) {
@@ -41878,7 +41935,7 @@ async function start() {
   }
   async function media(request, response, id) {
     await beginRestore();
-    const video = await readMessage(id);
+    let video = await readMessage(id);
     if (!video) throw problem(404, "\u89C6\u9891\u4E0D\u5B58\u5728\u3002");
     const size = Number(video.doc.size);
     if (!Number.isSafeInteger(size) || size < 1) throw problem(502, "Telegram \u672A\u8FD4\u56DE\u6587\u4EF6\u5927\u5C0F\u3002");
@@ -41930,6 +41987,11 @@ async function start() {
       } catch (error) {
         if (abort.signal.aborted) return;
         if (attempt >= 1 || next > end) throw error;
+        if (/FILE_REFERENCE|FILEREF_UPGRADE_NEEDED/.test(error.errorMessage ?? error.message ?? "")) {
+          const refreshed = await readMessage(id, true);
+          if (!refreshed || String(refreshed.doc.id) !== String(video.doc.id)) throw error;
+          video = refreshed;
+        }
       }
     }
     response.end();

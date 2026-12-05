@@ -12,6 +12,26 @@ const setupPage = require('./setup.html');
 const spider = '/spider/telegram/3';
 const setupVideo = { vod_id: 'setup', vod_name: 'Telegram 源设置' };
 const videoPageSize = 24;
+const paginationBatchLimit = 4;
+const metadataTTL = 30_000;
+const posterConcurrency = 4;
+
+function cachedLookup(cache, key, ttl, limit, load) {
+  const existing = cache.get(key);
+  if (existing && existing.expires > Date.now()) return existing.pending;
+  cache.delete(key);
+  const entry = { expires: Infinity, pending: undefined };
+  entry.pending = Promise.resolve().then(load).then(value => {
+    entry.expires = Date.now() + ttl;
+    return value;
+  }).catch(error => {
+    if (cache.get(key) === entry) cache.delete(key);
+    throw error;
+  });
+  cache.set(key, entry);
+  if (cache.size > limit) cache.delete(cache.keys().next().value);
+  return entry.pending;
+}
 const searchBatchLimit = 5;
 const tagSearchBatchLimit = 3;
 
@@ -168,6 +188,25 @@ async function start() {
   let server;
   const thumbnails = new Map();
   const channelPages = new Map();
+  const entities = new Map();
+  const messages = new Map();
+  const posterQueue = [];
+  let activePosters = 0;
+
+  async function loadPoster(load) {
+    if (activePosters >= posterConcurrency) {
+      await new Promise(resolve => posterQueue.push(resolve));
+    } else {
+      activePosters++;
+    }
+    try {
+      return await load();
+    } finally {
+      const resume = posterQueue.shift();
+      if (resume) resume();
+      else activePosters--;
+    }
+  }
   const refreshing = new Map();
   let cacheGeneration = 0;
   let lastTrim = 0;
@@ -213,7 +252,7 @@ async function start() {
   async function channelEntity(account, name) {
     if (!savedChannels(account.config).includes(name)) return;
     if (name === account.config.channel && account.channel) return account.channel;
-    return publicChannel(account.client, name);
+    return cachedLookup(entities, name, 60_000, 20, () => publicChannel(account.client, name));
   }
 
   async function saveConfig(config, destination = file) {
@@ -391,6 +430,7 @@ async function start() {
       if (!savedChannels(current.config).includes(name)) throw problem(400, '频道未添加。');
       const snapshot = await refreshFirstPage(name);
       if (!snapshot.cached) throw problem(503, '已连接 Telegram，但保存列表失败，请重试。');
+      channelPages.delete(name);
       return { ...state(), checkedAt: snapshot.updated };
     }
     if (action === 'reset' && !login && ['idle', 'interrupted'].includes(stage)) {
@@ -454,6 +494,8 @@ async function start() {
         Object.assign(current, { config: saved, channel: entity });
         if (action === 'remove-channel') {
           cacheGeneration++;
+          entities.clear();
+          messages.clear();
           thumbnails.clear();
           channelPages.delete(username);
           await fs.rm(path.join(cacheDir, `page-${username}.json`), { force: true }).catch(() => {});
@@ -478,6 +520,8 @@ async function start() {
       apiCredentials = undefined;
       current = undefined;
       cacheGeneration++;
+      entities.clear();
+      messages.clear();
       thumbnails.clear();
       channelPages.clear();
       await fs.rm(cacheDir, { recursive: true, force: true }).catch(() => {});
@@ -490,17 +534,23 @@ async function start() {
     return state();
   }
 
-  async function readMessage(id) {
+  async function readMessage(id, refresh = false) {
     if (!current) return;
     const account = current;
     const { client, config } = account;
     const match = /^(?:([a-z][a-z0-9_]*)~)?([1-9]\d{0,9})$/i.exec(id);
     if (!match || Number(match[2]) > 2147483647) return;
-    const channel = await channelEntity(account, match[1] ?? config.legacyChannel ?? config.channel);
-    if (!channel) return;
-    const [result] = await client.getMessages(channel, { ids: [Number(match[2])] });
-    const video = videoOf(result);
-    return video ? { client, message: result, ...video } : undefined;
+    const name = match[1] ?? config.legacyChannel ?? config.channel;
+    if (!savedChannels(config).includes(name)) return;
+    const key = `${name}~${match[2]}`;
+    if (refresh) messages.delete(key);
+    return cachedLookup(messages, key, metadataTTL, 128, async () => {
+      const channel = await channelEntity(account, name);
+      if (!channel) return;
+      const [result] = await client.getMessages(channel, { ids: [Number(match[2])] });
+      const video = videoOf(result);
+      return video ? { client, message: result, ...video } : undefined;
+    });
   }
 
   async function channelVideos(account, name, { query = '', offsetId = 0, paginate = false, tag = '', excluding } = {}) {
@@ -526,9 +576,10 @@ async function start() {
         items.push({ date: Number(message.date) || 0, video: describe({ ...video, message }, id) });
         if (!paginate && items.length === videoPageSize) break;
       }
-      if (before === start || (!paginate && items.length >= videoPageSize)) break;
-    } while (paginate || (query && batches < searchBatchLimit) || (tag && batches < tagSearchBatchLimit));
-    return { title: channel.title, items };
+      if (before === start) return { title: channel.title, items };
+      if (!paginate && items.length >= videoPageSize) break;
+    } while ((paginate && batches < paginationBatchLimit) || (query && batches < searchBatchLimit) || (tag && batches < tagSearchBatchLimit));
+    return { title: channel.title, items, nextOffset: paginate ? before : undefined };
   }
 
   async function channelPage(account, name, page) {
@@ -538,9 +589,12 @@ async function start() {
       pages = new Map();
       channelPages.set(name, pages);
     }
+    // Limit how many uncached pages an out-of-order request can fetch.
+    let missing = 0;
     for (let number = 1; number <= page; number++) {
       let entry = pages.get(number);
       if (!entry) {
+        if (++missing > 2) return { list: [], pagecount: number };
         const offsetId = number === 1 ? 0 : pages.get(number - 1)?.nextOffset;
         if (offsetId === undefined) return { list: [], pagecount: number - 1 };
         entry = {};
@@ -603,7 +657,10 @@ async function start() {
       if (poster) video.vod_pic = `${origin()}/poster/${token}/${video.vod_id}.jpg`;
       return video;
     });
-    channelPages.set(name, new Map([[1, { list, nextOffset: snapshot.nextOffset }]]));
+    const first = channelPages.get(name)?.get(1);
+    if (first?.updated !== snapshot.updated || first?.nextOffset !== snapshot.nextOffset) {
+      channelPages.set(name, new Map([[1, { list, nextOffset: snapshot.nextOffset, updated: snapshot.updated }]]));
+    }
     return { list, pagecount: snapshot.nextOffset === undefined ? 1 : 2 };
   }
 
@@ -683,8 +740,11 @@ async function start() {
         const filename = `poster-${id}`;
         const cached = await fs.readFile(path.join(cacheDir, filename)).catch(() => undefined);
         if (cached?.length) return cached;
-        await beginRestore();
-        const image = await readThumbnail(id);
+        const image = await loadPoster(async () => {
+          if (generation !== cacheGeneration) throw problem(404, '没有视频缩略图。');
+          await beginRestore();
+          return readThumbnail(id);
+        });
         if (Buffer.isBuffer(image) && image.length && image.length <= 256 * 1024) {
           await writeCache(filename, image, generation);
           if (Date.now() - lastTrim > 60_000) {
@@ -723,7 +783,7 @@ async function start() {
 
   async function media(request, response, id) {
     await beginRestore();
-    const video = await readMessage(id);
+    let video = await readMessage(id);
     if (!video) throw problem(404, '视频不存在。');
     const size = Number(video.doc.size);
     if (!Number.isSafeInteger(size) || size < 1) throw problem(502, 'Telegram 未返回文件大小。');
@@ -772,6 +832,11 @@ async function start() {
       } catch (error) {
         if (abort.signal.aborted) return;
         if (attempt >= 1 || next > end) throw error;
+        if (/FILE_REFERENCE|FILEREF_UPGRADE_NEEDED/.test(error.errorMessage ?? error.message ?? '')) {
+          const refreshed = await readMessage(id, true);
+          if (!refreshed || String(refreshed.doc.id) !== String(video.doc.id)) throw error;
+          video = refreshed;
+        }
       }
     }
     response.end();
