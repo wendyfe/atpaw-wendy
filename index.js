@@ -41224,6 +41224,18 @@ function videoTitle(caption, fallback) {
   }
   return fallback;
 }
+function episodeIdentity(caption, filename) {
+  for (const value of [videoTitle(caption, ""), filename]) {
+    const title = value.normalize("NFKC").replace(/\.(mp4|mkv|mov|webm|m4v|avi)$/i, "").trim();
+    const match = /^(.+?)\s*第\s*(\d{1,4})\s*[集话話]$/u.exec(title) ?? /^(.+?)[ ._-]+(?:EP?\s*)?(\d{1,4})$/iu.exec(title);
+    if (!match) continue;
+    const series = match[1].trim();
+    const number = Number(match[2]);
+    if (number > 0 && /\p{L}{2}/u.test(series)) {
+      return { series, key: series.toLowerCase(), number };
+    }
+  }
+}
 function containsMatchingTag(caption, fragment) {
   const tags = (caption ?? "").normalize("NFKC").toLowerCase().match(/#[\p{L}\p{M}\p{N}_]+/gu) ?? [];
   return tags.some((tag) => tag.includes(fragment, 1));
@@ -41644,6 +41656,7 @@ async function start() {
           cacheGeneration++;
           entities.clear();
           messages.clear();
+          playlists.clear();
           thumbnails.clear();
           channelPages.delete(username);
           await fs.rm(path.join(cacheDir, `page-${username}.json`), { force: true }).catch(() => {
@@ -41672,6 +41685,7 @@ async function start() {
       cacheGeneration++;
       entities.clear();
       messages.clear();
+      playlists.clear();
       thumbnails.clear();
       channelPages.clear();
       await fs.rm(cacheDir, { recursive: true, force: true }).catch(() => {
@@ -41689,18 +41703,19 @@ async function start() {
     if (!current) return;
     const account = current;
     const { client, config } = account;
-    const match = /^(?:([a-z][a-z0-9_]*)~)?([1-9]\d{0,9})$/i.exec(id);
-    if (!match || Number(match[2]) > 2147483647) return;
+    const match = /^(?:([a-z][a-z0-9_]*)~)?([1-9]\d{0,9})(?:!([1-9]\d{0,9}))?$/i.exec(id);
+    if (!match || Number(match[2]) > 2147483647 || Number(match[3]) >= 2147483647) return;
     const name = match[1] ?? config.legacyChannel ?? config.channel;
     if (!savedChannels(config).includes(name)) return;
-    const key = `${name}~${match[2]}`;
+    const key = `${name}~${match[2]}${match[3] ? `!${match[3]}` : ""}`;
     if (refresh) messages.delete(key);
     return cachedLookup(messages, key, metadataTTL, 128, async () => {
       const channel = await channelEntity(account, name);
       if (!channel) return;
-      const [result] = await client.getMessages(channel, { ids: [Number(match[2])] });
+      const [result] = match[3] ? await client.getMessages(channel, { replyTo: Number(match[2]), offsetId: Number(match[3]) + 1, limit: 1 }) : await client.getMessages(channel, { ids: [Number(match[2])] });
+      if (match[3] && result?.id !== Number(match[3])) return;
       const video = videoOf(result);
-      return video ? { client, message: result, ...video } : void 0;
+      return video ? { client, channel, channelName: name, message: result, ...video } : void 0;
     });
   }
   async function channelVideos(account, name, { query = "", offsetId = 0, paginate = false, tag = "", excluding } = {}) {
@@ -41811,6 +41826,59 @@ async function start() {
     }
     return { list, pagecount: snapshot.nextOffset === void 0 ? 1 : 2 };
   }
+  const playlists = /* @__PURE__ */ new Map();
+  async function playlist(video, id) {
+    const identified = episodeIdentity(video.message.message, video.name);
+    const listed = /* @__PURE__ */ new Map();
+    const attachments = [];
+    if (identified) listed.set(identified.number, id);
+    function add(message2, address) {
+      const media2 = videoOf(message2);
+      if (!media2 || String(media2.doc.id) === String(video.doc.id)) return false;
+      const episode = episodeIdentity(message2.message, media2.name);
+      if (!identified || episode?.key !== identified.key) return false;
+      if (!listed.has(episode.number)) listed.set(episode.number, address);
+      return true;
+    }
+    const commentIDs = /* @__PURE__ */ new Set([String(video.doc.id)]);
+    const comments = async () => {
+      if (!video.message.replies?.comments) return;
+      for await (const reply of video.client.iterMessages(video.channel, { replyTo: video.message.id, limit: 100 })) {
+        const media2 = videoOf(reply);
+        if (!media2 || commentIDs.has(String(media2.doc.id))) continue;
+        commentIDs.add(String(media2.doc.id));
+        const address = `${id}!${reply.id}`;
+        if (!add(reply, address)) {
+          const label = videoTitle(reply.message, media2.name || "\u89C6\u9891").replace(/[$#]/g, " ").slice(0, 100);
+          attachments.push(`${label}$${address}`);
+        }
+      }
+    };
+    const search = async () => {
+      if (!identified) return;
+      for await (const post of video.client.iterMessages(video.channel, { search: identified.series, limit: 200 })) {
+        add(post, `${video.channelName}~${post.id}`);
+      }
+    };
+    await Promise.allSettled([comments(), search()]);
+    const lines = ["Telegram"];
+    const urls = [`\u64AD\u653E$${id}`];
+    if (identified) {
+      const ordered = [...listed].sort(([a], [b]) => a - b);
+      const format = (entries) => entries.map(([number, address]) => `\u7B2C ${number} \u96C6$${address}`).join("#");
+      const onward = ordered.filter(([number]) => number >= identified.number);
+      urls[0] = format(onward);
+      if (onward.length < ordered.length) {
+        lines.push("\u5168\u90E8\u9009\u96C6");
+        urls.push(format(ordered));
+      }
+    }
+    if (attachments.length) {
+      lines.push("\u8BC4\u8BBA\u533A\u9644\u4EF6");
+      urls.push(attachments.join("#"));
+    }
+    return { vod_play_from: lines.join("$$$"), vod_play_url: urls.join("$$$") };
+  }
   async function catalog(action, body, siteChannel) {
     if (action === "init") return {};
     if (action === "home") return siteChannel ? { class: [{ type_id: "videos", type_name: "\u89C6\u9891" }], list: [] } : { class: [], list: [setupVideo] };
@@ -41834,8 +41902,7 @@ async function start() {
       };
       return { list: [{
         ...describe(video, id),
-        vod_play_from: "Telegram",
-        vod_play_url: `\u64AD\u653E$${id}`
+        ...await cachedLookup(playlists, id, metadataTTL, 32, () => playlist(video, id))
       }] };
     }
     if (action !== "category" && action !== "search") throw problem(404, "\u63A5\u53E3\u4E0D\u5B58\u5728\u3002");

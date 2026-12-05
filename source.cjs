@@ -88,6 +88,20 @@ function videoTitle(caption, fallback) {
   return fallback;
 }
 
+function episodeIdentity(caption, filename) {
+  for (const value of [videoTitle(caption, ''), filename]) {
+    const title = value.normalize('NFKC').replace(/\.(mp4|mkv|mov|webm|m4v|avi)$/i, '').trim();
+    const match = /^(.+?)\s*第\s*(\d{1,4})\s*[集话話]$/u.exec(title)
+      ?? /^(.+?)[ ._-]+(?:EP?\s*)?(\d{1,4})$/iu.exec(title);
+    if (!match) continue;
+    const series = match[1].trim();
+    const number = Number(match[2]);
+    if (number > 0 && /\p{L}{2}/u.test(series)) {
+      return { series, key: series.toLowerCase(), number };
+    }
+  }
+}
+
 function containsMatchingTag(caption, fragment) {
   const tags = (caption ?? '').normalize('NFKC').toLowerCase().match(/#[\p{L}\p{M}\p{N}_]+/gu) ?? [];
   return tags.some(tag => tag.includes(fragment, 1));
@@ -496,6 +510,7 @@ async function start() {
           cacheGeneration++;
           entities.clear();
           messages.clear();
+          playlists.clear();
           thumbnails.clear();
           channelPages.delete(username);
           await fs.rm(path.join(cacheDir, `page-${username}.json`), { force: true }).catch(() => {});
@@ -522,6 +537,7 @@ async function start() {
       cacheGeneration++;
       entities.clear();
       messages.clear();
+      playlists.clear();
       thumbnails.clear();
       channelPages.clear();
       await fs.rm(cacheDir, { recursive: true, force: true }).catch(() => {});
@@ -538,18 +554,21 @@ async function start() {
     if (!current) return;
     const account = current;
     const { client, config } = account;
-    const match = /^(?:([a-z][a-z0-9_]*)~)?([1-9]\d{0,9})$/i.exec(id);
-    if (!match || Number(match[2]) > 2147483647) return;
+    const match = /^(?:([a-z][a-z0-9_]*)~)?([1-9]\d{0,9})(?:!([1-9]\d{0,9}))?$/i.exec(id);
+    if (!match || Number(match[2]) > 2147483647 || Number(match[3]) >= 2147483647) return;
     const name = match[1] ?? config.legacyChannel ?? config.channel;
     if (!savedChannels(config).includes(name)) return;
-    const key = `${name}~${match[2]}`;
+    const key = `${name}~${match[2]}${match[3] ? `!${match[3]}` : ""}`;
     if (refresh) messages.delete(key);
     return cachedLookup(messages, key, metadataTTL, 128, async () => {
       const channel = await channelEntity(account, name);
       if (!channel) return;
-      const [result] = await client.getMessages(channel, { ids: [Number(match[2])] });
+      const [result] = match[3]
+        ? await client.getMessages(channel, { replyTo: Number(match[2]), offsetId: Number(match[3]) + 1, limit: 1 })
+        : await client.getMessages(channel, { ids: [Number(match[2])] });
+      if (match[3] && result?.id !== Number(match[3])) return;
       const video = videoOf(result);
-      return video ? { client, message: result, ...video } : undefined;
+      return video ? { client, channel, channelName: name, message: result, ...video } : undefined;
     });
   }
 
@@ -664,6 +683,66 @@ async function start() {
     return { list, pagecount: snapshot.nextOffset === undefined ? 1 : 2 };
   }
 
+  const playlists = new Map();
+
+  async function playlist(video, id) {
+    const identified = episodeIdentity(video.message.message, video.name);
+    const listed = new Map();
+    const attachments = [];
+    if (identified) listed.set(identified.number, id);
+
+    function add(message, address) {
+      const media = videoOf(message);
+      if (!media || String(media.doc.id) === String(video.doc.id)) return false;
+      const episode = episodeIdentity(message.message, media.name);
+      if (!identified || episode?.key !== identified.key) return false;
+      if (!listed.has(episode.number)) listed.set(episode.number, address);
+      return true;
+    }
+
+    const commentIDs = new Set([String(video.doc.id)]);
+    const comments = async () => {
+      if (!video.message.replies?.comments) return;
+      for await (const reply of video.client.iterMessages(video.channel, { replyTo: video.message.id, limit: 100 })) {
+        const media = videoOf(reply);
+        if (!media || commentIDs.has(String(media.doc.id))) continue;
+        commentIDs.add(String(media.doc.id));
+        const address = `${id}!${reply.id}`;
+        if (!add(reply, address)) {
+          const label = videoTitle(reply.message, media.name || '视频').replace(/[$#]/g, ' ').slice(0, 100);
+          attachments.push(`${label}$${address}`);
+        }
+      }
+    };
+
+    const search = async () => {
+      if (!identified) return;
+      for await (const post of video.client.iterMessages(video.channel, { search: identified.series, limit: 200 })) {
+        add(post, `${video.channelName}~${post.id}`);
+      }
+    };
+    await Promise.allSettled([comments(), search()]);
+
+    const lines = ['Telegram'];
+    const urls = [`播放$${id}`];
+    if (identified) {
+      const ordered = [...listed].sort(([a], [b]) => a - b);
+      const format = entries => entries.map(([number, address]) => `第 ${number} 集$${address}`).join('#');
+      const onward = ordered.filter(([number]) => number >= identified.number);
+      urls[0] = format(onward);
+      // The player starts at the first episode on the default line.
+      if (onward.length < ordered.length) {
+        lines.push('全部选集');
+        urls.push(format(ordered));
+      }
+    }
+    if (attachments.length) {
+      lines.push('评论区附件');
+      urls.push(attachments.join('#'));
+    }
+    return { vod_play_from: lines.join('$$$'), vod_play_url: urls.join('$$$') };
+  }
+
   async function catalog(action, body, siteChannel) {
     if (action === 'init') return {};
     if (action === 'home') return siteChannel
@@ -687,8 +766,8 @@ async function start() {
         parse: 0, url: `${origin()}${spider}/proxy/${token}/${id}/video.mp4`,
       };
       return { list: [{
-        ...describe(video, id), vod_play_from: 'Telegram',
-        vod_play_url: `播放$${id}`,
+        ...describe(video, id),
+        ...await cachedLookup(playlists, id, metadataTTL, 32, () => playlist(video, id)),
       }] };
     }
     if (action !== 'category' && action !== 'search') throw problem(404, '接口不存在。');
