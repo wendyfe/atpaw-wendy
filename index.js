@@ -41212,8 +41212,9 @@ function byteRange(header, size) {
 }
 function videoOf(message) {
   const doc = message?.document;
-  if (!doc) return void 0;
+  if (!doc || doc.attributes.some((item) => item instanceof Api.DocumentAttributeSticker || item instanceof Api.DocumentAttributeAnimated)) return void 0;
   const name = doc.attributes.find((item) => item instanceof Api.DocumentAttributeFilename)?.fileName || "";
+  if (/^sticker\.webm$/i.test(name)) return void 0;
   const video = doc.mimeType?.startsWith("video/") || doc.attributes.some((item) => item instanceof Api.DocumentAttributeVideo) || /\.(mp4|mkv|mov|webm|m4v|avi)$/i.test(name);
   return video ? { doc, name } : void 0;
 }
@@ -41226,7 +41227,7 @@ function videoTitle(caption, fallback) {
 }
 function episodeIdentity(caption, filename) {
   for (const value of [videoTitle(caption, ""), filename]) {
-    const title = value.normalize("NFKC").replace(/\.(mp4|mkv|mov|webm|m4v|avi)$/i, "").trim();
+    const title = value.normalize("NFKC").replace(/\.(mp4|mkv|mov|webm|m4v|avi)$/i, "").replace(/^#\s*/, "").replace(/([集话話])\s*(?:评论区(?:更新?|有|见)?\s*)?(?:#?\s*(?:4k|2160p|1080p|720p|高清|超清))?\s*$/iu, "$1").trim();
     const match = /^(.+?)\s*第\s*(\d{1,4})\s*[集话話]$/u.exec(title) ?? /^(.+?)[ ._-]+(?:EP?\s*)?(\d{1,4})$/iu.exec(title);
     if (!match) continue;
     const series = match[1].trim();
@@ -41836,7 +41837,7 @@ async function start() {
       const media2 = videoOf(message2);
       if (!media2 || String(media2.doc.id) === String(video.doc.id)) return false;
       const episode = episodeIdentity(message2.message, media2.name);
-      if (!identified || episode?.key !== identified.key) return false;
+      if (!identified || episode?.key !== identified.key || episode.number === identified.number) return false;
       if (!listed.has(episode.number)) listed.set(episode.number, address);
       return true;
     }
