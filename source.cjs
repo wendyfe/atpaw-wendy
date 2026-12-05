@@ -7,7 +7,8 @@ const bigInt = require('big-integer');
 const QRCode = require('qrcode');
 const { Api, TelegramClient } = require('telegram');
 const { StringSession } = require('telegram/sessions');
-const setupPage = require('./setup.html');
+const buildID = typeof CATPAW_BUILD_ID === 'string' ? CATPAW_BUILD_ID : 'dev';
+const setupPage = require('./setup.html').replace('__CATPAW_BUILD_ID__', buildID);
 
 const spider = '/spider/telegram/3';
 const setupVideo = { vod_id: 'setup', vod_name: 'Telegram 源设置' };

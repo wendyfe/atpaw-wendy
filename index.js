@@ -40838,6 +40838,7 @@ section h2 { font-size: 1.45rem; letter-spacing: -.025em; }
 </style>
 <header>
   <h1>Telegram \u6E90\u8BBE\u7F6E</h1>
+  <p><small>\u732B\u6E90\u7248\u672C <code>__CATPAW_BUILD_ID__</code></small></p>
   <p id="status" role="status">\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u2026</p>
 </header>
 <section id="credentials" hidden>
@@ -41156,7 +41157,8 @@ var bigInt = require_BigInteger();
 var QRCode = require_lib();
 var { Api, TelegramClient } = require_telegram();
 var { StringSession } = require_sessions();
-var setupPage = require_setup();
+var buildID = true ? "5db686b137" : "dev";
+var setupPage = require_setup().replace("__CATPAW_BUILD_ID__", buildID);
 var spider = "/spider/telegram/3";
 var setupVideo = { vod_id: "setup", vod_name: "Telegram \u6E90\u8BBE\u7F6E" };
 var videoPageSize = 24;
