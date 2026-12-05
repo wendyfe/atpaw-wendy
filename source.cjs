@@ -80,7 +80,7 @@ function videoOf(message) {
   return video ? { doc, name } : undefined;
 }
 
-function videoTitle(caption, fallback) {
+function displayTitle(caption, fallback) {
   for (const line of (caption ?? '').split('\n')) {
     const title = line.replace(/https?:\/\/[^\s]+/gi, '').trim()
       .replace(/^#+\s*(?=[\p{L}\p{N}])/u, '')
@@ -91,11 +91,19 @@ function videoTitle(caption, fallback) {
   return fallback;
 }
 
-function episodeIdentity(caption, filename) {
-  for (const value of [videoTitle(caption, ''), filename]) {
-    const title = value.normalize('NFKC')
-      .replace(/\.(mp4|mkv|mov|webm|m4v|avi)$/i, '')
+function episodeIdentity(message, filename) {
+  const caption = message.message ?? '';
+  // Telegram entity offsets use UTF-16, the same units String.slice uses.
+  const tags = (message.entities ?? [])
+    .filter(entity => entity instanceof Api.MessageEntityHashtag)
+    .map(({ offset, length }) => caption.slice(offset, offset + length));
+  const lines = caption.split(/\r?\n/);
+  for (const value of [...lines, filename]) {
+    const raw = value.replace(/https?:\/\/[^\s]+/gi, '').trim();
+    const title = raw.normalize('NFKC')
+      .replace(/\p{Cf}/gu, '')
       .replace(/^#\s*/, '')
+      .replace(/\.(mp4|mkv|mov|webm|m4v|avi)$/i, '')
       .replace(/([集话話])\s*(?:评论区(?:更新?|有|见)?\s*)?(?:#?\s*(?:4k|2160p|1080p|720p|高清|超清))?\s*$/iu, '$1')
       .trim();
     const match = /^(.+?)\s*第\s*(\d{1,4})\s*[集话話]$/u.exec(title)
@@ -104,7 +112,9 @@ function episodeIdentity(caption, filename) {
     const series = match[1].trim();
     const number = Number(match[2]);
     if (number > 0 && /\p{L}{2}/u.test(series)) {
-      return { series, key: series.toLowerCase(), number };
+      const key = series.toLowerCase();
+      const tag = tags.find(value => value.slice(1).normalize('NFKC').toLowerCase() === key);
+      return { series, key, number, search: tag ?? series };
     }
   }
 }
@@ -116,7 +126,7 @@ function containsMatchingTag(caption, fragment) {
 
 function describeVideo(message, name, id) {
   const caption = message.message || '';
-  const title = videoTitle(caption, name || `Telegram ${message.id}`);
+  const title = displayTitle(caption, name || `Telegram ${message.id}`);
   return { vod_id: id, vod_name: title.slice(0, 160), vod_content: caption };
 }
 
@@ -231,9 +241,10 @@ async function start() {
   const refreshing = new Map();
   let cacheGeneration = 0;
   let lastTrim = 0;
+  let lastPlaylistLookup;
   const origin = () => `http://127.0.0.1:${server.address().port}`;
   const state = () => ({
-    stage, message,
+    stage, message, lastPlaylistLookup,
     channel: current?.config.channel ? `https://t.me/${current.config.channel}` : undefined,
     channels: current ? savedChannels(current.config) : [],
     aliases: current?.config.aliases,
@@ -545,6 +556,7 @@ async function start() {
       entities.clear();
       messages.clear();
       playlists.clear();
+      lastPlaylistLookup = undefined;
       thumbnails.clear();
       channelPages.clear();
       await fs.rm(cacheDir, { recursive: true, force: true }).catch(() => {});
@@ -679,7 +691,7 @@ async function start() {
       }
     }
     const list = snapshot.list.map(({ poster, ...video }) => {
-      video.vod_name = videoTitle(video.vod_content, video.vod_name).slice(0, 160);
+      video.vod_name = displayTitle(video.vod_content, video.vod_name).slice(0, 160);
       if (poster) video.vod_pic = `${origin()}/poster/${token}/${video.vod_id}.jpg`;
       return video;
     });
@@ -693,15 +705,16 @@ async function start() {
   const playlists = new Map();
 
   async function playlist(video, id) {
-    const identified = episodeIdentity(video.message.message, video.name);
+    const identified = episodeIdentity(video.message, video.name);
     const listed = new Map();
     const attachments = [];
+    const lookups = [];
     if (identified) listed.set(identified.number, id);
 
     function add(message, address) {
       const media = videoOf(message);
       if (!media || String(media.doc.id) === String(video.doc.id)) return false;
-      const episode = episodeIdentity(message.message, media.name);
+      const episode = episodeIdentity(message, media.name);
       if (!identified || episode?.key !== identified.key || episode.number === identified.number) return false;
       if (!listed.has(episode.number)) listed.set(episode.number, address);
       return true;
@@ -716,7 +729,7 @@ async function start() {
         commentIDs.add(String(media.doc.id));
         const address = `${id}!${reply.id}`;
         if (!add(reply, address)) {
-          const label = videoTitle(reply.message, media.name || '视频').replace(/[$#]/g, ' ').slice(0, 100);
+          const label = displayTitle(reply.message, media.name || '视频').replace(/[$#]/g, ' ').slice(0, 100);
           attachments.push(`${label}$${address}`);
         }
       }
@@ -724,11 +737,39 @@ async function start() {
 
     const search = async () => {
       if (!identified) return;
-      for await (const post of video.client.iterMessages(video.channel, { search: identified.series, limit: 200 })) {
-        add(post, `${video.channelName}~${post.id}`);
+      const scan = async options => {
+        const lookup = { query: options.search ?? '频道最近消息', scanned: 0, failed: false };
+        lookups.push(lookup);
+        try {
+          for await (const post of video.client.iterMessages(video.channel, options)) {
+            lookup.scanned++;
+            add(post, `${video.channelName}~${post.id}`);
+          }
+        } catch {
+          lookup.failed = true;
+        }
+      };
+      await scan({ search: identified.search, limit: 200 });
+      if (identified.search !== identified.series && listed.size === 1) {
+        await scan({ search: identified.series, limit: 200 });
+      }
+      if (!listed.has(identified.number + 1)) {
+        // The channel's latest posts can contain an episode absent from Telegram search.
+        await scan({ limit: 100 });
       }
     };
-    await Promise.allSettled([comments(), search()]);
+    const generation = cacheGeneration;
+    const [commentResult] = await Promise.allSettled([comments(), search()]);
+    if (generation === cacheGeneration) {
+      lastPlaylistLookup = {
+        original: (video.message.message || video.name).slice(0, 240),
+        series: identified?.series,
+        episode: identified?.number,
+        episodes: [...listed.keys()].sort((a, b) => a - b),
+        lookups,
+        commentsFailed: commentResult.status === 'rejected',
+      };
+    }
 
     const lines = ['Telegram'];
     const urls = [`播放$${id}`];

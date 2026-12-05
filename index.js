@@ -40839,6 +40839,10 @@ section h2 { font-size: 1.45rem; letter-spacing: -.025em; }
 <header>
   <h1>Telegram \u6E90\u8BBE\u7F6E</h1>
   <p><small>\u732B\u6E90\u7248\u672C <code>__CATPAW_BUILD_ID__</code></small></p>
+  <details id="playlist-diagnostics" hidden>
+    <summary>\u6700\u8FD1\u4E00\u6B21\u9009\u96C6\u8BCA\u65AD</summary>
+    <p id="playlist-lookup" style="white-space: pre-wrap; overflow-wrap: anywhere"></p>
+  </details>
   <p id="status" role="status">\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u2026</p>
 </header>
 <section id="credentials" hidden>
@@ -40929,6 +40933,15 @@ async function call(action, payload = {}) {
   return result;
 }
 function render(result) {
+  const lookup = result.lastPlaylistLookup;
+  select('#playlist-diagnostics').hidden = !lookup;
+  select('#playlist-lookup').textContent = lookup ? [
+    '\u539F\u59CB\u6587\u6848\uFF1A' + lookup.original,
+    lookup.series ? '\u8BC6\u522B\uFF1A' + lookup.series + ' \u7B2C ' + lookup.episode + ' \u96C6' : '\u672A\u8BC6\u522B\u51FA\u5267\u540D\u548C\u96C6\u53F7',
+    ...lookup.lookups.map(item => item.query + '\uFF1A' + (item.failed ? '\u8BF7\u6C42\u5931\u8D25' : '\u8FD4\u56DE ' + item.scanned + ' \u6761')),
+    lookup.episodes.length ? '\u627E\u5230\u7684\u96C6\u6570\uFF1A' + lookup.episodes.join('\u3001') : '',
+    lookup.commentsFailed ? '\u8BC4\u8BBA\u533A\u8BFB\u53D6\u5931\u8D25' : '',
+  ].filter(Boolean).join('\\n') : '';
   lastState = result;
   const next = result.stage === 'idle' && [...waiting, 'interrupted'].includes(stage) ? 'interrupted' : result.stage;
   if (stage !== next) {
@@ -41157,7 +41170,7 @@ var bigInt = require_BigInteger();
 var QRCode = require_lib();
 var { Api, TelegramClient } = require_telegram();
 var { StringSession } = require_sessions();
-var buildID = true ? "5db686b137" : "dev";
+var buildID = true ? "949c263e54" : "dev";
 var setupPage = require_setup().replace("__CATPAW_BUILD_ID__", buildID);
 var spider = "/spider/telegram/3";
 var setupVideo = { vod_id: "setup", vod_name: "Telegram \u6E90\u8BBE\u7F6E" };
@@ -41220,22 +41233,28 @@ function videoOf(message) {
   const video = doc.mimeType?.startsWith("video/") || doc.attributes.some((item) => item instanceof Api.DocumentAttributeVideo) || /\.(mp4|mkv|mov|webm|m4v|avi)$/i.test(name);
   return video ? { doc, name } : void 0;
 }
-function videoTitle(caption, fallback) {
+function displayTitle(caption, fallback) {
   for (const line of (caption ?? "").split("\n")) {
     const title = line.replace(/https?:\/\/[^\s]+/gi, "").trim().replace(/^#+\s*(?=[\p{L}\p{N}])/u, "").replace(/第[ \t]*(\d{1,5})[ \t]*([集话話期])/g, "\u7B2C $1 $2").replace(/[ \t]+/g, " ").trim();
     if (title && /[\p{L}\p{N}]/u.test(title)) return title;
   }
   return fallback;
 }
-function episodeIdentity(caption, filename) {
-  for (const value of [videoTitle(caption, ""), filename]) {
-    const title = value.normalize("NFKC").replace(/\.(mp4|mkv|mov|webm|m4v|avi)$/i, "").replace(/^#\s*/, "").replace(/([集话話])\s*(?:评论区(?:更新?|有|见)?\s*)?(?:#?\s*(?:4k|2160p|1080p|720p|高清|超清))?\s*$/iu, "$1").trim();
+function episodeIdentity(message, filename) {
+  const caption = message.message ?? "";
+  const tags = (message.entities ?? []).filter((entity) => entity instanceof Api.MessageEntityHashtag).map(({ offset, length }) => caption.slice(offset, offset + length));
+  const lines = caption.split(/\r?\n/);
+  for (const value of [...lines, filename]) {
+    const raw = value.replace(/https?:\/\/[^\s]+/gi, "").trim();
+    const title = raw.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/^#\s*/, "").replace(/\.(mp4|mkv|mov|webm|m4v|avi)$/i, "").replace(/([集话話])\s*(?:评论区(?:更新?|有|见)?\s*)?(?:#?\s*(?:4k|2160p|1080p|720p|高清|超清))?\s*$/iu, "$1").trim();
     const match = /^(.+?)\s*第\s*(\d{1,4})\s*[集话話]$/u.exec(title) ?? /^(.+?)[ ._-]+(?:EP?\s*)?(\d{1,4})$/iu.exec(title);
     if (!match) continue;
     const series = match[1].trim();
     const number = Number(match[2]);
     if (number > 0 && /\p{L}{2}/u.test(series)) {
-      return { series, key: series.toLowerCase(), number };
+      const key = series.toLowerCase();
+      const tag = tags.find((value2) => value2.slice(1).normalize("NFKC").toLowerCase() === key);
+      return { series, key, number, search: tag ?? series };
     }
   }
 }
@@ -41245,7 +41264,7 @@ function containsMatchingTag(caption, fragment) {
 }
 function describeVideo(message, name, id) {
   const caption = message.message || "";
-  const title = videoTitle(caption, name || `Telegram ${message.id}`);
+  const title = displayTitle(caption, name || `Telegram ${message.id}`);
   return { vod_id: id, vod_name: title.slice(0, 160), vod_content: caption };
 }
 function credentials(body) {
@@ -41348,10 +41367,12 @@ async function start() {
   const refreshing = /* @__PURE__ */ new Map();
   let cacheGeneration = 0;
   let lastTrim = 0;
+  let lastPlaylistLookup;
   const origin = () => `http://127.0.0.1:${server.address().port}`;
   const state = () => ({
     stage,
     message,
+    lastPlaylistLookup,
     channel: current?.config.channel ? `https://t.me/${current.config.channel}` : void 0,
     channels: current ? savedChannels(current.config) : [],
     aliases: current?.config.aliases,
@@ -41689,6 +41710,7 @@ async function start() {
       entities.clear();
       messages.clear();
       playlists.clear();
+      lastPlaylistLookup = void 0;
       thumbnails.clear();
       channelPages.clear();
       await fs.rm(cacheDir, { recursive: true, force: true }).catch(() => {
@@ -41819,7 +41841,7 @@ async function start() {
       }
     }
     const list = snapshot.list.map(({ poster: poster2, ...video }) => {
-      video.vod_name = videoTitle(video.vod_content, video.vod_name).slice(0, 160);
+      video.vod_name = displayTitle(video.vod_content, video.vod_name).slice(0, 160);
       if (poster2) video.vod_pic = `${origin()}/poster/${token}/${video.vod_id}.jpg`;
       return video;
     });
@@ -41831,14 +41853,15 @@ async function start() {
   }
   const playlists = /* @__PURE__ */ new Map();
   async function playlist(video, id) {
-    const identified = episodeIdentity(video.message.message, video.name);
+    const identified = episodeIdentity(video.message, video.name);
     const listed = /* @__PURE__ */ new Map();
     const attachments = [];
+    const lookups = [];
     if (identified) listed.set(identified.number, id);
     function add(message2, address) {
       const media2 = videoOf(message2);
       if (!media2 || String(media2.doc.id) === String(video.doc.id)) return false;
-      const episode = episodeIdentity(message2.message, media2.name);
+      const episode = episodeIdentity(message2, media2.name);
       if (!identified || episode?.key !== identified.key || episode.number === identified.number) return false;
       if (!listed.has(episode.number)) listed.set(episode.number, address);
       return true;
@@ -41852,18 +41875,45 @@ async function start() {
         commentIDs.add(String(media2.doc.id));
         const address = `${id}!${reply.id}`;
         if (!add(reply, address)) {
-          const label = videoTitle(reply.message, media2.name || "\u89C6\u9891").replace(/[$#]/g, " ").slice(0, 100);
+          const label = displayTitle(reply.message, media2.name || "\u89C6\u9891").replace(/[$#]/g, " ").slice(0, 100);
           attachments.push(`${label}$${address}`);
         }
       }
     };
     const search = async () => {
       if (!identified) return;
-      for await (const post of video.client.iterMessages(video.channel, { search: identified.series, limit: 200 })) {
-        add(post, `${video.channelName}~${post.id}`);
+      const scan = async (options) => {
+        const lookup = { query: options.search ?? "\u9891\u9053\u6700\u8FD1\u6D88\u606F", scanned: 0, failed: false };
+        lookups.push(lookup);
+        try {
+          for await (const post of video.client.iterMessages(video.channel, options)) {
+            lookup.scanned++;
+            add(post, `${video.channelName}~${post.id}`);
+          }
+        } catch {
+          lookup.failed = true;
+        }
+      };
+      await scan({ search: identified.search, limit: 200 });
+      if (identified.search !== identified.series && listed.size === 1) {
+        await scan({ search: identified.series, limit: 200 });
+      }
+      if (!listed.has(identified.number + 1)) {
+        await scan({ limit: 100 });
       }
     };
-    await Promise.allSettled([comments(), search()]);
+    const generation = cacheGeneration;
+    const [commentResult] = await Promise.allSettled([comments(), search()]);
+    if (generation === cacheGeneration) {
+      lastPlaylistLookup = {
+        original: (video.message.message || video.name).slice(0, 240),
+        series: identified?.series,
+        episode: identified?.number,
+        episodes: [...listed.keys()].sort((a, b) => a - b),
+        lookups,
+        commentsFailed: commentResult.status === "rejected"
+      };
+    }
     const lines = ["Telegram"];
     const urls = [`\u64AD\u653E$${id}`];
     if (identified) {
